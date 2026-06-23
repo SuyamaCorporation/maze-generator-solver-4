@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>迷路 自動生成 + 解法表示</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  canvas { image-rendering: pixelated; }
+  .btn-size { transition: all 0.15s; }
+  .btn-size.active { @apply ring-2 ring-blue-400; }
+</style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen flex flex-col items-center py-6 px-4">
+<h1 class="text-2xl font-bold mb-1 text-blue-300">迷路 自動生成 + 解法表示</h1>
+<p class="text-gray-400 text-sm mb-4">Recursive Backtracker 生成 / 矢印キー or WASD で操作</p>
+
+<div class="flex flex-wrap gap-2 mb-3 justify-center" role="group" aria-label="迷路サイズ選択">
+  <button class="btn-size px-3 py-1 rounded bg-gray-700 hover:bg-blue-600 text-sm" data-size="5" aria-pressed="false">5×5</button>
+  <button class="btn-size px-3 py-1 rounded bg-gray-700 hover:bg-blue-600 text-sm" data-size="10" aria-pressed="false">10×10</button>
+  <button class="btn-size px-3 py-1 rounded bg-gray-700 hover:bg-blue-600 text-sm" data-size="15" aria-pressed="false">15×15</button>
+  <button class="btn-size px-3 py-1 rounded bg-gray-700 hover:bg-blue-600 text-sm" data-size="20" aria-pressed="false">20×20</button>
+</div>
+
+<div class="flex flex-wrap gap-2 mb-4 justify-center">
+  <button id="btnNew" class="px-4 py-1 rounded bg-blue-600 hover:bg-blue-500 font-semibold text-sm">新しい迷路</button>
+  <button id="btnBFS" class="px-4 py-1 rounded bg-green-700 hover:bg-green-600 text-sm" aria-label="BFS解法アニメーション">BFS 解法</button>
+  <button id="btnDFS" class="px-4 py-1 rounded bg-yellow-700 hover:bg-yellow-600 text-sm" aria-label="DFS解法アニメーション">DFS 解法</button>
+  <button id="btnReset" class="px-4 py-1 rounded bg-gray-600 hover:bg-gray-500 text-sm">リセット</button>
+</div>
+
+<div class="flex gap-6 items-start mb-4 flex-wrap justify-center">
+  <canvas id="mazeCanvas" class="border-2 border-gray-600 rounded" role="img" aria-label="迷路キャンバス" tabindex="0"></canvas>
+
+  <div class="min-w-[160px]">
+    <div class="bg-gray-800 rounded p-3 mb-3 text-sm">
+      <div class="text-gray-400 mb-1">タイム</div>
+      <div id="timer" class="text-2xl font-mono text-blue-300">0.00s</div>
+      <div id="status" class="text-xs text-gray-400 mt-1">スタートからゴールへ</div>
+    </div>
+    <div class="bg-gray-800 rounded p-3 text-sm">
+      <div class="flex items-center gap-2 mb-1"><span class="w-4 h-4 rounded-full bg-green-400 inline-block"></span>スタート</div>
+      <div class="flex items-center gap-2 mb-1"><span class="w-4 h-4 rounded-full bg-red-400 inline-block"></span>ゴール</div>
+      <div class="flex items-center gap-2 mb-1"><span class="w-4 h-4 rounded-full bg-blue-400 inline-block"></span>プレイヤー</div>
+      <div class="flex items-center gap-2 mb-1"><span class="w-4 h-4 bg-green-700 inline-block"></span>BFS 解法</div>
+      <div class="flex items-center gap-2"><span class="w-4 h-4 bg-yellow-700 inline-block"></span>DFS 解法</div>
+    </div>
+  </div>
+</div>
+
+<div class="mb-4">
+  <h2 class="text-sm font-semibold text-gray-400 mb-2 text-center">ベスト10（手動クリア）</h2>
+  <table class="text-xs bg-gray-800 rounded overflow-hidden w-full max-w-xs mx-auto" aria-label="ベストタイム一覧">
+    <thead><tr class="bg-gray-700">
+      <th class="px-2 py-1 text-left">順位</th>
+      <th class="px-2 py-1 text-left">サイズ</th>
+      <th class="px-2 py-1 text-left">タイム</th>
+      <th class="px-2 py-1 text-left">日時</th>
+    </tr></thead>
+    <tbody id="bestList"></tbody>
+  </table>
+</div>
+
+<!-- Mobile controls -->
+<div class="grid grid-cols-3 gap-1 mt-2" aria-label="タッチ操作">
+  <div></div>
+  <button class="py-2 bg-gray-700 rounded text-lg" data-dir="up" aria-label="上">▲</button>
+  <div></div>
+  <button class="py-2 bg-gray-700 rounded text-lg" data-dir="left" aria-label="左">◀</button>
+  <button class="py-2 bg-gray-700 rounded text-lg" data-dir="down" aria-label="下">▼</button>
+  <button class="py-2 bg-gray-700 rounded text-lg" data-dir="right" aria-label="右">▶</button>
+</div>
+
+<script>
+const STORAGE_KEY = 'app-factory-maze-generator-solver-v1';
+const canvas = document.getElementById('mazeCanvas');
+const ctx = canvas.getContext('2d');
+const timerEl = document.getElementById('timer');
+const statusEl = document.getElementById('status');
+
+let gridSize = 10;
+let maze = [];
+let player = {x:0, y:0};
+let startTime = null;
+let timerInterval = null;
+let solved = false;
+let animInterval = null;
+let bestTimes = [];
+
+// Load
+function loadData() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    bestTimes = d.bestTimes || [];
+  } catch(e) { bestTimes = []; }
+}
+function saveData() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ bestTimes }));
+}
+
+// Cell structure: {walls: {N,S,E,W}, visited}
+function generateMaze(size) {
+  const grid = [];
+  for (let y = 0; y < size; y++) {
+    grid[y] = [];
+    for (let x = 0; x < size; x++) {
+      grid[y][x] = { walls: {N:true,S:true,E:true,W:true}, visited: false };
+    }
+  }
+  // Recursive Backtracker
+  const stack = [];
+  const startX = 0, startY = 0;
+  grid[startY][startX].visited = true;
+  stack.push({x: startX, y: startY});
+  const dirs = [{dx:0,dy:-1,wall:'N',opp:'S'},{dx:0,dy:1,wall:'S',opp:'N'},{dx:1,dy:0,wall:'E',opp:'W'},{dx:-1,dy:0,wall:'W',opp:'E'}];
+  while (stack.length > 0) {
+    const cur = stack[stack.length - 1];
+    const shuffled = dirs.slice().sort(() => Math.random() - 0.5);
+    let moved = false;
+    for (const d of shuffled) {
+      const nx = cur.x + d.dx, ny = cur.y + d.dy;
+      if (nx >= 0 && nx < size && ny >= 0 && ny < size && !grid[ny][nx].visited) {
+        grid[cur.y][cur.x].walls[d.wall] = false;
+        grid[ny][nx].walls[d.opp] = false;
+        grid[ny][nx].visited = true;
+        stack.push({x: nx, y: ny});
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) stack.pop();
+  }
+  return grid;
+}
+
+function getCellSize() {
+  const maxW = Math.min(window.innerWidth - 40, 480);
+  return Math.floor(maxW / gridSize);
+}
+
+function draw(highlightBFS = [], highlightDFS = [], pathBFS = [], pathDFS = []) {
+  const cs = getCellSize();
+  canvas.width = gridSize * cs;
+  canvas.height = gridSize * cs;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Draw BFS/DFS visited cells
+  for (const {x,y} of highlightBFS) {
+    ctx.fillStyle = 'rgba(21,128,61,0.35)';
+    ctx.fillRect(x*cs+1, y*cs+1, cs-2, cs-2);
+  }
+  for (const {x,y} of highlightDFS) {
+    ctx.fillStyle = 'rgba(161,98,7,0.35)';
+    ctx.fillRect(x*cs+1, y*cs+1, cs-2, cs-2);
+  }
+  // Draw solution paths
+  for (const {x,y} of pathBFS) {
+    ctx.fillStyle = 'rgba(21,128,61,0.7)';
+    ctx.fillRect(x*cs+cs*0.25, y*cs+cs*0.25, cs*0.5, cs*0.5);
+  }
+  for (const {x,y} of pathDFS) {
+    ctx.fillStyle = 'rgba(161,98,7,0.7)';
+    ctx.fillRect(x*cs+cs*0.25, y*cs+cs*0.25, cs*0.5, cs*0.5);
+  }
+
+  // Draw walls
+  ctx.strokeStyle = '#93c5fd';
+  ctx.lineWidth = 2;
+  for (let y = 0; y < gridSize; y++) {
+    for (let x = 0; x < gridSize; x++) {
+      const cell = maze[y][x];
+      const px = x * cs, py = y * cs;
+      if (cell.walls.N) { ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px+cs, py); ctx.stroke(); }
+      if (cell.walls.S) { ctx.beginPath(); ctx.moveTo(px, py+cs); ctx.lineTo(px+cs, py+cs); ctx.stroke(); }
+      if (cell.walls.W) { ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px, py+cs); ctx.stroke(); }
+      if (cell.walls.E) { ctx.beginPath(); ctx.moveTo(px+cs, py); ctx.lineTo(px+cs, py+cs); ctx.stroke(); }
+    }
+  }
+
+  // Start
+  ctx.fillStyle = '#4ade80';
+  ctx.beginPath(); ctx.arc(cs*0.5, cs*0.5, cs*0.28, 0, Math.PI*2); ctx.fill();
+  // Goal
+  ctx.fillStyle = '#f87171';
+  ctx.beginPath(); ctx.arc((gridSize-0.5)*cs, (gridSize-0.5)*cs, cs*0.28, 0, Math.PI*2); ctx.fill();
+  // Player
+  ctx.fillStyle = '#60a5fa';
+  ctx.beginPath(); ctx.arc((player.x+0.5)*cs, (player.y+0.5)*cs, cs*0.3, 0, Math.PI*2); ctx.fill();
+}
+
+function initMaze() {
+  clearInterval(animInterval);
+  animInterval = null;
+  maze = generateMaze(gridSize);
+  player = {x: 0, y: 0};
+  solved = false;
+  clearInterval(timerInterval);
+  startTime = null;
+  timerEl.textContent = '0.00s';
+  statusEl.textContent = 'スタートからゴールへ';
+  draw();
+}
+
+function movePlayer(dx, dy) {
+  if (solved) return;
+  const nx = player.x + dx, ny = player.y + dy;
+  if (nx < 0 || nx >= gridSize || ny < 0 || ny >= gridSize) return;
+  // Check wall
+  const cell = maze[player.y][player.x];
+  if (dx === 1 && cell.walls.E) return;
+  if (dx === -1 && cell.walls.W) return;
+  if (dy === 1 && cell.walls.S) return;
+  if (dy === -1 && cell.walls.N) return;
+
+  if (!startTime) {
+    startTime = Date.now();
+    timerInterval = setInterval(() => {
+      timerEl.textContent = ((Date.now() - startTime) / 1000).toFixed(2) + 's';
+    }, 50);
+  }
+  player = {x: nx, y: ny};
+  draw();
+  if (player.x === gridSize - 1 && player.y === gridSize - 1) {
+    clearInterval(timerInterval);
+    solved = true;
+    const elapsed = (Date.now() - startTime) / 1000;
+    timerEl.textContent = elapsed.toFixed(2) + 's';
+    statusEl.textContent = 'クリア！';
+    recordBest(elapsed);
+  }
+}
+
+function recordBest(time) {
+  bestTimes.push({ size: gridSize, time, date: new Date().toLocaleDateString('ja-JP') });
+  bestTimes.sort((a,b) => a.time - b.time);
+  if (bestTimes.length > 10) bestTimes = bestTimes.slice(0, 10);
+  saveData();
+  renderBest();
+}
+
+function renderBest() {
+  const tbody = document.getElementById('bestList');
+  tbody.innerHTML = bestTimes.map((r,i) =>
+    `<tr class="${i%2===0?'bg-gray-800':'bg-gray-750'}">
+      <td class="px-2 py-1">${i+1}</td>
+      <td class="px-2 py-1">${r.size}×${r.size}</td>
+      <td class="px-2 py-1 font-mono text-blue-300">${r.time.toFixed(2)}s</td>
+      <td class="px-2 py-1 text-gray-400">${r.date}</td>
+    </tr>`
+  ).join('');
+}
+
+// BFS solver
+function bfsSolve() {
+  const target = {x: gridSize-1, y: gridSize-1};
+  const visited = Array.from({length:gridSize}, () => Array(gridSize).fill(false));
+  const prev = Array.from({length:gridSize}, () => Array(gridSize).fill(null));
+  const queue = [{x:0,y:0}];
+  visited[0][0] = true;
+  const order = [];
+  const dirs = [{dx:0,dy:-1,wall:'N'},{dx:0,dy:1,wall:'S'},{dx:1,dy:0,wall:'E'},{dx:-1,dy:0,wall:'W'}];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    order.push(cur);
+    if (cur.x === target.x && cur.y === target.y) break;
+    for (const d of dirs) {
+      const nx = cur.x+d.dx, ny = cur.y+d.dy;
+      if (nx<0||nx>=gridSize||ny<0||ny>=gridSize) continue;
+      if (maze[cur.y][cur.x].walls[d.wall]) continue;
+      if (visited[ny][nx]) continue;
+      visited[ny][nx] = true;
+      prev[ny][nx] = cur;
+      queue.push({x:nx,y:ny});
+    }
+  }
+  // Reconstruct path
+  const path = [];
+  let cur = target;
+  while (cur && !(cur.x===0&&cur.y===0)) {
+    path.unshift(cur);
+    cur = prev[cur.y][cur.x];
+  }
+  return {order, path};
+}
+
+// DFS solver
+function dfsSolve() {
+  const target = {x: gridSize-1, y: gridSize-1};
+  const visited = Array.from({length:gridSize}, () => Array(gridSize).fill(false));
+  const prev = Array.from({length:gridSize}, () => Array(gridSize).fill(null));
+  const stack = [{x:0,y:0}];
+  visited[0][0] = true;
+  const order = [];
+  const dirs = [{dx:0,dy:1,wall:'S'},{dx:1,dy:0,wall:'E'},{dx:0,dy:-1,wall:'N'},{dx:-1,dy:0,wall:'W'}];
+  let found = false;
+  while (stack.length > 0 && !found) {
+    const cur = stack.pop();
+    order.push(cur);
+    if (cur.x === target.x && cur.y === target.y) { found = true; break; }
+    for (const d of dirs) {
+      const nx = cur.x+d.dx, ny = cur.y+d.dy;
+      if (nx<0||nx>=gridSize||ny<0||ny>=gridSize) continue;
+      if (maze[cur.y][cur.x].walls[d.wall]) continue;
+      if (visited[ny][nx]) continue;
+      visited[ny][nx] = true;
+      prev[ny][nx] = cur;
+      stack.push({x:nx,y:ny});
+    }
+  }
+  const path = [];
+  let c = target;
+  while (c && !(c.x===0&&c.y===0)) {
+    path.unshift(c);
+    c = prev[c.y][c.x];
+  }
+  return {order, path};
+}
+
+function runAnimation(type) {
+  clearInterval(animInterval);
+  const result = type === 'BFS' ? bfsSolve() : dfsSolve();
+  let i = 0;
+  const visitedSoFar = [];
+  animInterval = setInterval(() => {
+    if (i < result.order.length) {
+      visitedSoFar.push(result.order[i]);
+      i++;
+      if (type === 'BFS') draw(visitedSoFar, []);
+      else draw([], visitedSoFar);
+    } else {
+      clearInterval(animInterval);
+      if (type === 'BFS') draw(visitedSoFar, [], result.path, []);
+      else draw([], visitedSoFar, [], result.path);
+      statusEl.textContent = `${type} 解法: ${result.path.length} ステップ`;
+    }
+  }, Math.max(20, 400 / (gridSize * gridSize)));
+}
+
+// Size buttons
+document.querySelectorAll('.btn-size').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.btn-size').forEach(b => { b.classList.remove('bg-blue-600'); b.setAttribute('aria-pressed','false'); });
+    btn.classList.add('bg-blue-600');
+    btn.setAttribute('aria-pressed','true');
+    gridSize = parseInt(btn.dataset.size);
+    initMaze();
+  });
+});
+document.querySelector('[data-size="10"]').click();
+
+document.getElementById('btnNew').addEventListener('click', initMaze);
+document.getElementById('btnBFS').addEventListener('click', () => runAnimation('BFS'));
+document.getElementById('btnDFS').addEventListener('click', () => runAnimation('DFS'));
+document.getElementById('btnReset').addEventListener('click', () => {
+  clearInterval(animInterval);
+  player = {x:0,y:0};
+  solved = false;
+  clearInterval(timerInterval);
+  startTime = null;
+  timerEl.textContent = '0.00s';
+  statusEl.textContent = 'スタートからゴールへ';
+  draw();
+});
+
+// Keyboard
+document.addEventListener('keydown', e => {
+  const map = { ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0],
+                w:[0,-1], s:[0,1], a:[-1,0], d:[1,0],
+                W:[0,-1], S:[0,1], A:[-1,0], D:[1,0] };
+  const dir = map[e.key];
+  if (dir) { e.preventDefault(); movePlayer(dir[0], dir[1]); }
+});
+
+// Touch buttons
+document.querySelectorAll('[data-dir]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const map = { up:[0,-1], down:[0,1], left:[-1,0], right:[1,0] };
+    const d = map[btn.dataset.dir];
+    if (d) movePlayer(d[0], d[1]);
+  });
+});
+
+loadData();
+renderBest();
+</script>
+</body>
+</html>
